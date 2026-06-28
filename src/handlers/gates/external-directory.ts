@@ -1,6 +1,5 @@
+import { AccessPath } from "#src/access-intent/access-path";
 import {
-  canonicalNormalizePathForComparison,
-  getExternalDirectoryPolicyValues,
   getToolInputPath,
   isPathOutsideWorkingDirectory,
   isPiInfrastructureRead,
@@ -12,6 +11,7 @@ import { deriveApprovalPattern } from "#src/session-rules";
 import type { ToolAccessExtractorLookup } from "#src/tool-access-extractor-registry";
 import type { GateResult } from "./descriptor";
 import { formatExternalDirectoryAskPrompt } from "./external-directory-messages";
+import { resolveExternalDirectoryPolicy } from "./external-directory-policy";
 import type { ToolCallContext } from "./types";
 
 /**
@@ -28,8 +28,6 @@ export function describeExternalDirectoryGate(
   resolver: ScopedPermissionResolver,
   extractors?: ToolAccessExtractorLookup,
 ): GateResult {
-  if (!tcc.cwd) return null;
-
   const externalDirectoryPath = getToolInputPath(
     tcc.toolName,
     tcc.input,
@@ -44,10 +42,10 @@ export function describeExternalDirectoryGate(
   // The boundary decision (above) and the infrastructure-read containment
   // check (below) use the canonical, symlink-resolved path; pattern matching
   // uses the typed and resolved aliases (#418).
-  const canonicalExtPath = canonicalNormalizePathForComparison(
-    externalDirectoryPath,
-    tcc.cwd,
-  );
+  const accessPath = AccessPath.forPath(externalDirectoryPath, {
+    cwd: tcc.cwd,
+  });
+  const canonicalExtPath = accessPath.boundaryValue();
 
   // ── Pi infrastructure read bypass ──────────────────────────────────────
   if (
@@ -85,13 +83,11 @@ export function describeExternalDirectoryGate(
     tcc.agentName ?? undefined,
   );
 
-  // Match against both the typed and symlink-resolved aliases on the
-  // external_directory surface, so a config pattern on either form applies
-  // (#418). The runner consumes this preCheck and skips its own resolve.
-  const preCheck = resolver.resolvePathPolicy(
-    getExternalDirectoryPolicyValues(externalDirectoryPath, tcc.cwd),
+  // The runner consumes this preCheck and skips its own resolve.
+  const preCheck = resolveExternalDirectoryPolicy(
+    accessPath,
+    resolver,
     tcc.agentName ?? undefined,
-    "external_directory",
   );
   const pattern = deriveApprovalPattern(
     normalizePathForComparison(externalDirectoryPath, tcc.cwd),

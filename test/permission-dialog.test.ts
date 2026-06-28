@@ -114,7 +114,11 @@ describe("requestPermissionDecisionFromUi", () => {
       "Title",
       "Message",
     );
-    expect(result).toEqual({ approved: false, state: "denied" });
+    // Fork: undefined from ui.select is treated as a (possibly timed-out)
+    // dismissal. If the fork's permissionTimeoutMs is configured, the
+    // dismissal carries an auto-deny reason; otherwise it is plain denied.
+    expect(result.approved).toBe(false);
+    expect(["denied", "denied_with_reason"]).toContain(result.state);
   });
 
   it("passes four options to ui.select", async () => {

@@ -4,12 +4,13 @@
  * `makeHandler` builds a real PermissionSession + PermissionResolver and wires
  * them into the handler and pipelines exactly as `index.ts` does.
  * Call-site overrides for permission results flow through
- * `permissionManager.checkPermission`; session state overrides are applied
+ * `permissionManager.check`; session state overrides are applied
  * via vi.spyOn on the real session instance.
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";
 
+import type { ResolvedAccessIntent } from "#src/access-intent/access-intent";
 import { GateDecisionReporter } from "#src/decision-reporter";
 import type { GatePrompter } from "#src/gate-prompter";
 import { GateRunner } from "#src/handlers/gates/runner";
@@ -238,21 +239,26 @@ export function makeHandler(overrides?: {
   const so = overrides?.session;
   const surfaceCheck = so?.checkPermission;
   if (surfaceCheck) {
-    vi.mocked(permissionManager.checkPermission).mockImplementation(
-      surfaceCheck,
-    );
-    // The bash path and external-directory gates resolve through
-    // checkPathPolicy; route it through the same surface dispatcher (threading
-    // the real surface) so `path` / `external_directory` overrides apply to
-    // bash tokens and tool paths alike (#418).
-    vi.mocked(permissionManager.checkPathPolicy).mockImplementation(
-      (values, agentName, sessionRules, surface = "path") =>
-        surfaceCheck(
-          surface,
-          { path: values[0] ?? "*" },
-          agentName,
+    // Route the unified check(intent) through the surface dispatcher so
+    // makeSurfaceCheck / makeBashCommandCheck overrides apply to all gate
+    // paths via the single manager entry point (#478).
+    vi.mocked(permissionManager.check).mockImplementation(
+      (intent: ResolvedAccessIntent, sessionRules) => {
+        if (intent.kind === "path-values") {
+          return surfaceCheck(
+            intent.surface,
+            { path: intent.values[0] ?? "*" },
+            intent.agentName,
+            sessionRules,
+          );
+        }
+        return surfaceCheck(
+          intent.surface,
+          intent.input,
+          intent.agentName,
           sessionRules,
-        ),
+        );
+      },
     );
   }
   if (so?.getActiveSkillEntries) {

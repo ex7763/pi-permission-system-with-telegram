@@ -1,4 +1,4 @@
-import { getNonEmptyString, toRecord } from "#src/common";
+import { BashProgram } from "#src/access-intent/bash/program";
 import type { ScopedPermissionResolver } from "#src/permission-resolver";
 import type { SkillPromptEntry } from "#src/skill-prompt-sanitizer";
 import type { ToolAccessExtractorLookup } from "#src/tool-access-extractor-registry";
@@ -7,10 +7,10 @@ import {
   ToolPreviewFormatter,
   type ToolPreviewFormatterOptions,
 } from "#src/tool-preview-formatter";
+import { getNonEmptyString, toRecord } from "#src/value-guards";
 import { resolveBashCommandCheck } from "./bash-command";
 import { describeBashExternalDirectoryGate } from "./bash-external-directory";
 import { describeBashPathGate } from "./bash-path";
-import { BashProgram } from "./bash-program";
 import type { GateResult } from "./descriptor";
 import { describeExternalDirectoryGate } from "./external-directory";
 import { describePathGate } from "./path";
@@ -66,7 +66,7 @@ export class ToolCallGatePipeline {
     const command = getNonEmptyString(toRecord(tcc.input).command);
     const bashProgram =
       tcc.toolName === "bash" && command
-        ? await BashProgram.parse(command)
+        ? await BashProgram.parse(command, tcc.cwd)
         : null;
 
     const formatter = new ToolPreviewFormatter(
@@ -102,11 +102,12 @@ export class ToolCallGatePipeline {
                 tcc.agentName ?? undefined,
                 this.resolver,
               )
-            : this.resolver.resolve(
-                tcc.toolName,
-                tcc.input,
-                tcc.agentName ?? undefined,
-              );
+            : this.resolver.resolve({
+                kind: "tool",
+                surface: tcc.toolName,
+                input: tcc.input,
+                agentName: tcc.agentName ?? undefined,
+              });
         const toolDescriptor = describeToolGate(tcc, toolCheck, formatter);
         toolDescriptor.preCheck = toolCheck;
         return toolDescriptor;

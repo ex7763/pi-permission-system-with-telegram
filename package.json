@@ -1,7 +1,7 @@
 {
   "name": "@ex7763/pi-permission-system-with-telegram",
-  "version": "0.1.0",
-  "description": "Fork of @gotgenes/pi-permission-system that exposes a pluggable external-prompter hook (registerExternalPrompter) so a companion extension can take over the permission dialog UI.",
+  "version": "0.2.0",
+  "description": "Fork of @gotgenes/pi-permission-system (rebased on 17.0.0) that exposes a pluggable external-prompter hook (registerExternalPrompter) so a companion extension can take over the permission dialog UI.",
   "type": "module",
   "exports": {
     ".": "./src/service.ts"

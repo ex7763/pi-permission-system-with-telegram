@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { AccessPath } from "#src/access-intent/access-path";
 import { ToolCallGatePipeline } from "#src/handlers/gates/tool-call-gate-pipeline";
 
 import {
@@ -16,7 +17,7 @@ const { mockBashProgramParse } = vi.hoisted(() => ({
   mockBashProgramParse: vi.fn(),
 }));
 
-vi.mock("#src/handlers/gates/bash-program", () => ({
+vi.mock("#src/access-intent/bash/program", () => ({
   BashProgram: { parse: mockBashProgramParse },
 }));
 
@@ -24,7 +25,7 @@ function makeMockBashProgram() {
   return {
     commands: vi.fn<() => []>(() => []),
     pathRuleCandidates: vi.fn<() => []>(() => []),
-    externalPaths: vi.fn<() => []>(() => []),
+    externalPaths: vi.fn<() => AccessPath[]>(() => []),
   };
 }
 
@@ -169,7 +170,10 @@ describe("ToolCallGatePipeline", () => {
       );
 
       expect(mockBashProgramParse).toHaveBeenCalledTimes(1);
-      expect(mockBashProgramParse).toHaveBeenCalledWith("echo hello");
+      expect(mockBashProgramParse).toHaveBeenCalledWith(
+        "echo hello",
+        "/test/project",
+      );
     });
 
     it("does not parse BashProgram when the bash command is empty", async () => {
@@ -194,8 +198,8 @@ describe("ToolCallGatePipeline", () => {
     // block can only come from the path gate seeing the extracted path.
     function pathDenyingResolver() {
       const resolver = makeResolver();
-      resolver.resolve.mockImplementation((surface) =>
-        surface === "path"
+      resolver.resolve.mockImplementation((intent) =>
+        intent.surface === "path"
           ? makeCheckResult({ state: "deny", matchedPattern: "*" })
           : makeCheckResult(),
       );

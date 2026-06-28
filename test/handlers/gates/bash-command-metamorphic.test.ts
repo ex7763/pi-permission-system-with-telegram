@@ -10,9 +10,8 @@
  * full fuzzer (tree-sitter fuzzing is brittle); it pins A3 directly.
  */
 import { describe, expect, it } from "vitest";
-
+import { BashProgram } from "#src/access-intent/bash/program";
 import { resolveBashCommandCheck } from "#src/handlers/gates/bash-command";
-import { BashProgram } from "#src/handlers/gates/bash-program";
 import type { ScopedPermissionResolver } from "#src/permission-resolver";
 import type { PermissionState } from "#src/types";
 
@@ -33,13 +32,15 @@ function makeKeyedResolver(
   rules: { match: string; state: PermissionState }[],
 ): ScopedPermissionResolver {
   return {
-    resolve: (_surface: string, input: { command?: string }) => {
-      const command = input.command ?? "";
+    resolve: (intent) => {
+      const command =
+        intent.kind === "tool"
+          ? ((intent.input as { command?: string }).command ?? "")
+          : "";
       const rule = rules.find((r) => command.includes(r.match));
       const state: PermissionState = rule?.state ?? "allow";
       return makeCheckResult({ state, source: "bash", command });
     },
-    resolvePathPolicy: () => makeCheckResult(),
   };
 }
 
@@ -47,7 +48,7 @@ async function decide(
   command: string,
   resolver: ScopedPermissionResolver,
 ): Promise<PermissionState> {
-  const program = await BashProgram.parse(command);
+  const program = await BashProgram.parse(command, "/cwd");
   return resolveBashCommandCheck(
     command,
     program.commands(),

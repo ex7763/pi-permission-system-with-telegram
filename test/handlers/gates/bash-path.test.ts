@@ -9,9 +9,9 @@ vi.mock("node:os", () => {
   };
 });
 
-import { getNonEmptyString, toRecord } from "#src/common";
+import { AccessPath } from "#src/access-intent/access-path";
+import { BashProgram } from "#src/access-intent/bash/program";
 import { describeBashPathGate } from "#src/handlers/gates/bash-path";
-import { BashProgram } from "#src/handlers/gates/bash-program";
 import type {
   GateBypass,
   GateDescriptor,
@@ -20,6 +20,7 @@ import type {
 import { isGateBypass, isGateDescriptor } from "#src/handlers/gates/descriptor";
 import type { ToolCallContext } from "#src/handlers/gates/types";
 import type { ScopedPermissionResolver } from "#src/permission-resolver";
+import { getNonEmptyString, toRecord } from "#src/value-guards";
 
 import {
   makeGateCheckResult as makeCheckResult,
@@ -44,7 +45,7 @@ async function describeGate(
   const command = getNonEmptyString(toRecord(tcc.input).command);
   const bashProgram =
     tcc.toolName === "bash" && command
-      ? await BashProgram.parse(command)
+      ? await BashProgram.parse(command, tcc.cwd)
       : null;
   return describeBashPathGate(tcc, bashProgram, resolver);
 }
@@ -228,14 +229,15 @@ describe("describeBashPathGate", () => {
       resolver,
     )) as GateDescriptor;
 
-    expect(resolver.resolvePathPolicy).toHaveBeenCalledWith(
-      [
-        "/test/project/nested/src/file.txt",
-        "nested/src/file.txt",
-        "src/file.txt",
-      ],
-      undefined,
-    );
+    expect(resolver.resolve).toHaveBeenCalledWith({
+      kind: "access-path",
+      surface: "path",
+      path: AccessPath.forPath("src/file.txt", {
+        cwd: "/test/project",
+        resolveBase: "/test/project/nested",
+      }),
+      agentName: undefined,
+    });
     // The raw token drives the prompt, denial context, and session approval.
     expect(result.denialContext).toMatchObject({ pathValue: "src/file.txt" });
     expect(result.decision.value).toBe("src/file.txt");
@@ -253,10 +255,12 @@ describe("describeBashPathGate", () => {
       resolver,
     );
 
-    expect(resolver.resolvePathPolicy).toHaveBeenCalledWith(
-      ["src/foo.ts"],
-      undefined,
-    );
+    expect(resolver.resolve).toHaveBeenCalledWith({
+      kind: "access-path",
+      surface: "path",
+      path: AccessPath.forLiteral("src/foo.ts"),
+      agentName: undefined,
+    });
   });
 
   it("binds a current-directory token's session approval to the cwd subtree", async () => {

@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { isPermissionState } from "./common";
+import type { ResolvedAccessIntent } from "./access-intent/access-intent";
 import {
   getGlobalConfigPath,
   getProjectAgentsDir,
@@ -27,6 +27,7 @@ import type {
   PermissionCheckResult,
   PermissionState,
 } from "./types";
+import { isPermissionState } from "./value-guards";
 
 const BUILT_IN_TOOL_PERMISSION_NAMES = new Set([
   "bash",
@@ -50,7 +51,7 @@ type FileCacheEntry<TValue> = {
 type ResolvedPermissions = {
   /**
    * Fully composed ruleset: synthesized defaults → baseline → config.
-   * Session rules are appended at call-time inside checkPermission().
+   * Session rules are appended at call-time inside check().
    */
   composedRules: Ruleset;
 };
@@ -62,25 +63,16 @@ type ResolvedPermissions = {
  */
 export interface ScopedPermissionManager {
   configureForCwd(cwd: string | undefined | null): void;
-  checkPermission(
-    toolName: string,
-    input: unknown,
-    agentName?: string,
-    sessionRules?: Ruleset,
-  ): PermissionCheckResult;
   /**
-   * Evaluate a path-shaped surface (`path` or `external_directory`) against a
-   * caller-supplied set of equivalent policy values (e.g. bash tokens already
-   * resolved against a preceding literal `cd`, or a path's typed and
-   * symlink-resolved aliases). The values are trusted because they are computed
-   * internally, never read from a field on raw tool input. `surface` defaults
-   * to `path`.
+   * Unified resolution entry point (Phase 6 Step 6, #478).
+   *
+   * Replaces the former `checkPermission` + `checkPathPolicy` method pair with
+   * a single dispatched call, making it structurally impossible to stub one
+   * method and forget the other (the #393 false-green class).
    */
-  checkPathPolicy(
-    values: readonly string[],
-    agentName?: string,
+  check(
+    intent: ResolvedAccessIntent,
     sessionRules?: Ruleset,
-    surface?: string,
   ): PermissionCheckResult;
   getToolPermission(toolName: string, agentName?: string): PermissionState;
   getConfigIssues(agentName?: string): string[];
@@ -243,56 +235,48 @@ export class PermissionManager implements ScopedPermissionManager {
     return evaluate(normalizedToolName, "*", composedRules).action;
   }
 
-  checkPermission(
-    toolName: string,
-    input: unknown,
-    agentName?: string,
+  /**
+   * Unified resolution entry point — dispatches on intent kind.
+   *
+   * `"tool"` → normalizes raw input through `normalizeInput`.
+   * `"path-values"` → evaluates the precomputed values directly.
+   */
+  check(
+    intent: ResolvedAccessIntent,
     sessionRules?: Ruleset,
   ): PermissionCheckResult {
-    const { composedRules } = this.resolvePermissions(agentName);
-    const normalizedToolName = toolName.trim();
-
-    // Append session rules at the end (highest priority) so evaluate() handles
-    // them via last-match-wins — no separate per-branch pre-check needed.
+    const { composedRules } = this.resolvePermissions(intent.agentName);
     const fullRules: Ruleset = sessionRules?.length
       ? [...composedRules, ...sessionRules]
       : composedRules;
 
+    if (intent.kind === "path-values") {
+      const lookupValues =
+        intent.values.length > 0 ? [...intent.values] : ["*"];
+      return buildCheckResult(
+        intent.surface,
+        lookupValues,
+        {},
+        intent.surface,
+        intent.surface,
+        fullRules,
+      );
+    }
+
+    // kind === "tool"
+    const toolName = intent.surface.trim();
     const { surface, values, resultExtras } = normalizeInput(
-      normalizedToolName,
-      input,
+      toolName,
+      intent.input,
       this.loader.getConfiguredMcpServerNames(),
       this.currentCwd,
     );
-
     return buildCheckResult(
       surface,
       values,
       resultExtras,
-      normalizedToolName,
       toolName,
-      fullRules,
-    );
-  }
-
-  checkPathPolicy(
-    values: readonly string[],
-    agentName?: string,
-    sessionRules?: Ruleset,
-    surface = "path",
-  ): PermissionCheckResult {
-    const { composedRules } = this.resolvePermissions(agentName);
-    const fullRules: Ruleset = sessionRules?.length
-      ? [...composedRules, ...sessionRules]
-      : composedRules;
-
-    const lookupValues = values.length > 0 ? [...values] : ["*"];
-    return buildCheckResult(
-      surface,
-      lookupValues,
-      {},
-      surface,
-      surface,
+      intent.surface,
       fullRules,
     );
   }
@@ -302,8 +286,8 @@ export class PermissionManager implements ScopedPermissionManager {
  * Evaluate a normalized surface/values triple and shape the result.
  *
  * Path surfaces use {@link evaluateAnyValue} (last-match-wins across equivalent
- * aliases); every other surface keeps {@link evaluateFirst}. Shared by
- * `checkPermission` and `checkPathPolicy`.
+ * aliases); every other surface keeps {@link evaluateFirst}. Shared by the
+ * `"tool"` and `"path-values"` branches of {@link PermissionManager.check}.
  */
 function buildCheckResult(
   surface: string,
@@ -357,7 +341,7 @@ function derivePolicyLoaderOptions(
  * Map a matched rule + tool name to the correct PermissionCheckResult.source.
  *
  * Mirrors the source-derivation logic from the former per-branch
- * checkPermission() implementation:
+ * permission-check implementation:
  *
  * - session          → "session" (always, all surfaces)
  * - mcp + default    → "default"

@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ResolvedAccessIntent } from "#src/access-intent/access-intent";
+import { AccessPath } from "#src/access-intent/access-path";
 import type { ScopedPermissionManager } from "#src/permission-manager";
 import { PermissionResolver } from "#src/permission-resolver";
 import type { Ruleset } from "#src/rule";
@@ -9,12 +11,10 @@ import type { PermissionCheckResult, PermissionState } from "#src/types";
 function makePermissionManager() {
   return {
     configureForCwd: vi.fn<(cwd: string | undefined | null) => void>(),
-    checkPermission: vi
+    check: vi
       .fn<
         (
-          toolName: string,
-          input: unknown,
-          agentName?: string,
+          intent: ResolvedAccessIntent,
           sessionRules?: Ruleset,
         ) => PermissionCheckResult
       >()
@@ -22,20 +22,6 @@ function makePermissionManager() {
         state: "allow",
         toolName: "read",
         source: "tool",
-        origin: "builtin",
-      }),
-    checkPathPolicy: vi
-      .fn<
-        (
-          values: readonly string[],
-          agentName?: string,
-          sessionRules?: Ruleset,
-        ) => PermissionCheckResult
-      >()
-      .mockReturnValue({
-        state: "allow",
-        toolName: "path",
-        source: "special",
         origin: "builtin",
       }),
     getToolPermission: vi
@@ -62,29 +48,24 @@ beforeEach(() => {
 });
 
 describe("PermissionResolver", () => {
-  describe("resolve", () => {
-    it("forwards surface, input, and agentName, applying the empty session ruleset", () => {
+  describe("resolve — tool intent", () => {
+    it("forwards a tool intent with the empty session ruleset", () => {
       const { resolver, permissionManager } = makeResolver();
 
-      resolver.resolve("bash", { command: "ls" }, "agent-x");
+      resolver.resolve({
+        kind: "tool",
+        surface: "bash",
+        input: { command: "ls" },
+        agentName: "agent-x",
+      });
 
-      expect(permissionManager.checkPermission).toHaveBeenCalledWith(
-        "bash",
-        { command: "ls" },
-        "agent-x",
-        [],
-      );
-    });
-
-    it("defaults agentName to undefined when omitted", () => {
-      const { resolver, permissionManager } = makeResolver();
-
-      resolver.resolve("read", { path: ".env" });
-
-      expect(permissionManager.checkPermission).toHaveBeenCalledWith(
-        "read",
-        { path: ".env" },
-        undefined,
+      expect(permissionManager.check).toHaveBeenCalledWith(
+        {
+          kind: "tool",
+          surface: "bash",
+          input: { command: "ls" },
+          agentName: "agent-x",
+        },
         [],
       );
     });
@@ -94,13 +75,16 @@ describe("PermissionResolver", () => {
       const sessionRules = new SessionRules();
       const { resolver } = makeResolver(pm, sessionRules);
 
-      // Record an approval directly into the shared SessionRules instance.
       sessionRules.recordSessionApproval(
         SessionApproval.single("bash", "git *"),
       );
-      resolver.resolve("bash", { command: "git status" });
+      resolver.resolve({
+        kind: "tool",
+        surface: "bash",
+        input: { command: "git status" },
+      });
 
-      const passedRules = vi.mocked(pm.checkPermission).mock.calls[0][3];
+      const passedRules = vi.mocked(pm.check).mock.calls[0][1];
       expect(passedRules).toHaveLength(1);
       expect(passedRules?.[0]).toMatchObject({
         surface: "bash",
@@ -109,9 +93,9 @@ describe("PermissionResolver", () => {
       });
     });
 
-    it("returns the PermissionManager's check result", () => {
+    it("returns the manager's check result", () => {
       const pm = makePermissionManager();
-      vi.mocked(pm.checkPermission).mockReturnValue({
+      vi.mocked(pm.check).mockReturnValue({
         state: "deny",
         toolName: "bash",
         source: "bash",
@@ -120,7 +104,11 @@ describe("PermissionResolver", () => {
       });
       const { resolver } = makeResolver(pm);
 
-      const result = resolver.resolve("bash", { command: "rm -rf /" });
+      const result = resolver.resolve({
+        kind: "tool",
+        surface: "bash",
+        input: { command: "rm -rf /" },
+      });
 
       expect(result).toEqual({
         state: "deny",
@@ -132,33 +120,7 @@ describe("PermissionResolver", () => {
     });
   });
 
-  describe("resolvePathPolicy", () => {
-    it("forwards values and agentName with the current session ruleset", () => {
-      const { resolver, permissionManager } = makeResolver();
-
-      resolver.resolvePathPolicy(["/proj/src/a.ts", "src/a.ts"], "agent-x");
-
-      expect(permissionManager.checkPathPolicy).toHaveBeenCalledWith(
-        ["/proj/src/a.ts", "src/a.ts"],
-        "agent-x",
-        [],
-        "path",
-      );
-    });
-
-    it("forwards an explicit surface to checkPathPolicy", () => {
-      const { resolver, permissionManager } = makeResolver();
-
-      resolver.resolvePathPolicy(["/tmp/x"], "agent-x", "external_directory");
-
-      expect(permissionManager.checkPathPolicy).toHaveBeenCalledWith(
-        ["/tmp/x"],
-        "agent-x",
-        [],
-        "external_directory",
-      );
-    });
-
+  describe("resolve — session ruleset threading", () => {
     it("applies a recorded session approval on the next call", () => {
       const pm = makePermissionManager();
       const sessionRules = new SessionRules();
@@ -167,9 +129,13 @@ describe("PermissionResolver", () => {
       sessionRules.recordSessionApproval(
         SessionApproval.single("path", "src/*"),
       );
-      resolver.resolvePathPolicy(["src/a.ts"]);
+      resolver.resolve({
+        kind: "access-path",
+        surface: "path",
+        path: AccessPath.forPath("src/a.ts", { cwd: "/proj" }),
+      });
 
-      const passedRules = vi.mocked(pm.checkPathPolicy).mock.calls[0][2];
+      const passedRules = vi.mocked(pm.check).mock.calls[0][1];
       expect(passedRules).toHaveLength(1);
       expect(passedRules?.[0]).toMatchObject({
         surface: "path",
@@ -177,45 +143,72 @@ describe("PermissionResolver", () => {
         action: "allow",
       });
     });
+  });
 
-    it("returns the PermissionManager's check result", () => {
+  describe("resolve — access-path intent", () => {
+    it("unwraps the AccessPath via matchValues() into a path-values intent", () => {
+      const { resolver, permissionManager } = makeResolver();
+      const accessPath = AccessPath.forPath("/tmp/x", { cwd: "/workspace" });
+
+      resolver.resolve({
+        kind: "access-path",
+        surface: "external_directory",
+        path: accessPath,
+        agentName: "agent-x",
+      });
+
+      expect(permissionManager.check).toHaveBeenCalledWith(
+        {
+          kind: "path-values",
+          surface: "external_directory",
+          values: accessPath.matchValues(),
+          agentName: "agent-x",
+        },
+        [],
+      );
+    });
+
+    it("returns the manager's check result for an access-path intent", () => {
       const pm = makePermissionManager();
-      vi.mocked(pm.checkPathPolicy).mockReturnValue({
+      vi.mocked(pm.check).mockReturnValue({
         state: "deny",
-        toolName: "path",
+        toolName: "external_directory",
         source: "special",
         origin: "global",
-        matchedPattern: "src/*",
+        matchedPattern: "/tmp/*",
       });
       const { resolver } = makeResolver(pm);
+      const accessPath = AccessPath.forPath("/tmp/x", { cwd: "/workspace" });
 
-      const result = resolver.resolvePathPolicy(["src/a.ts"]);
-
-      expect(result).toEqual({
-        state: "deny",
-        toolName: "path",
-        source: "special",
-        origin: "global",
-        matchedPattern: "src/*",
+      const result = resolver.resolve({
+        kind: "access-path",
+        surface: "external_directory",
+        path: accessPath,
       });
+
+      expect(result.state).toBe("deny");
+      expect(result.matchedPattern).toBe("/tmp/*");
     });
   });
 
-  describe("checkPermission", () => {
-    it("delegates to permissionManager.checkPermission with the given args", () => {
+  describe("checkPermission (raw, off-interface)", () => {
+    it("delegates to manager.check as a tool intent without session rules", () => {
       const { resolver, permissionManager } = makeResolver();
 
       resolver.checkPermission("bash", { command: "ls" }, "agent-1");
 
-      expect(permissionManager.checkPermission).toHaveBeenCalledWith(
-        "bash",
-        { command: "ls" },
-        "agent-1",
+      expect(permissionManager.check).toHaveBeenCalledWith(
+        {
+          kind: "tool",
+          surface: "bash",
+          input: { command: "ls" },
+          agentName: "agent-1",
+        },
         undefined,
       );
     });
 
-    it("passes optional sessionRules through when supplied", () => {
+    it("passes optional sessionRules as the second arg to check", () => {
       const { resolver, permissionManager } = makeResolver();
       const extraRules: Ruleset = [
         { surface: "bash", pattern: "*", action: "allow", origin: "session" },
@@ -228,10 +221,13 @@ describe("PermissionResolver", () => {
         extraRules,
       );
 
-      expect(permissionManager.checkPermission).toHaveBeenCalledWith(
-        "bash",
-        { command: "ls" },
-        undefined,
+      expect(permissionManager.check).toHaveBeenCalledWith(
+        {
+          kind: "tool",
+          surface: "bash",
+          input: { command: "ls" },
+          agentName: undefined,
+        },
         extraRules,
       );
     });

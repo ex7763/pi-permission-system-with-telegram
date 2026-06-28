@@ -163,8 +163,6 @@ export function unpublishPermissionsService(service: PermissionsService): void {
 }
 
 // ── External prompter hook (fork addition) ────────────────────────
-// Re-export the pluggable permission-UI hook so companion extensions
-// can take over the prompt dialog. See src/external-prompter.ts.
 export {
   registerExternalPrompter,
   type ExternalPrompter,
@@ -177,9 +175,6 @@ export type {
   RequestPermissionOptions,
 } from "./permission-dialog";
 
-// Permission timeout (read from ~/.pi/agent/settings.json `permissionTimeoutMs`).
-// Re-exported so companion extensions can race against the same deadline
-// and clean up their own UI state synchronously with the auto-deny.
 export {
   getPermissionTimeoutMs,
   DEFAULT_PERMISSION_TIMEOUT_MS,

@@ -1,9 +1,10 @@
-import { getNonEmptyString, toRecord } from "#src/common";
+import type { AccessPath } from "#src/access-intent/access-path";
+import type { BashProgram } from "#src/access-intent/bash/program";
 import type { ScopedPermissionResolver } from "#src/permission-resolver";
 import { SessionApproval } from "#src/session-approval";
 import { deriveApprovalPattern } from "#src/session-rules";
 import type { PermissionCheckResult } from "#src/types";
-import type { BashProgram } from "./bash-program";
+import { getNonEmptyString, toRecord } from "#src/value-guards";
 import { pickMostRestrictive } from "./candidate-check";
 import type { GateResult } from "./descriptor";
 import { formatPathAskPrompt } from "./path";
@@ -36,25 +37,27 @@ export function describeBashPathGate(
 
   if (!bashProgram) return null;
 
-  const candidates = bashProgram.pathRuleCandidates(tcc.cwd);
+  const candidates = bashProgram.pathRuleCandidates();
   if (candidates.length === 0) return null;
   const tokens = candidates.map(({ token }) => token);
 
   // Tokens whose resolved state needs a check (deny/ask), paired with the raw
-  // token (prompt/decision display) and its policy values (the first of which
-  // is the canonical absolute path the approval pattern is derived from).
+  // token (prompt/decision display) and its `AccessPath` (whose `value()` is
+  // the lexical absolute path the approval pattern is derived from).
   const uncovered: Array<{
     token: string;
-    policyValues: readonly string[];
+    path: AccessPath;
     check: PermissionCheckResult;
   }> = [];
   let allSessionCovered = true;
 
-  for (const { token, policyValues } of candidates) {
-    const check = resolver.resolvePathPolicy(
-      policyValues,
-      tcc.agentName ?? undefined,
-    );
+  for (const { token, path } of candidates) {
+    const check = resolver.resolve({
+      kind: "access-path",
+      surface: "path",
+      path,
+      agentName: tcc.agentName ?? undefined,
+    });
 
     // No explicit path rule matched — only the universal default fired.
     // Treat this token as unrestricted to preserve backward compatibility
@@ -69,11 +72,11 @@ export function describeBashPathGate(
     }
 
     if (check.state === "deny") {
-      uncovered.push({ token, policyValues, check });
+      uncovered.push({ token, path, check });
       break; // Short-circuit on deny.
     }
     if (check.state === "ask") {
-      uncovered.push({ token, policyValues, check });
+      uncovered.push({ token, path, check });
     }
   }
 
@@ -106,11 +109,10 @@ export function describeBashPathGate(
   // All tokens evaluate to allow — no restriction.
   if (!worstCheck || !worstToken || !worstEntry) return null;
 
-  // Derive the pattern from the canonical absolute policy value (the cd-aware
-  // resolved path), so it matches the values a later call produces. Falls back
-  // to the raw token only when no base was resolvable (no cwd / unknown cd).
-  const approvalBase = worstEntry.policyValues[0] ?? worstToken;
-  const pattern = deriveApprovalPattern(approvalBase);
+  // Derive the pattern from the lexical absolute form (the cd-aware resolved
+  // path), so it matches the values a later call produces. For an unknown base
+  // (`forLiteral`) `value()` is the raw token.
+  const pattern = deriveApprovalPattern(worstEntry.path.value());
   const askMessage = formatPathAskPrompt(
     tcc.toolName,
     worstToken,

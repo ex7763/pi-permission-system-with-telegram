@@ -85,9 +85,6 @@ export async function requestPermissionDecisionFromUi(
   message: string,
   options?: RequestPermissionOptions,
 ): Promise<PermissionPromptDecision> {
-  // Per-dialog timeout is enforced inside _dialogBody via ui.select's
-  // built-in `timeout` option (pi shows a live countdown and dismisses
-  // the dialog when it fires). No outer race needed.
   let timeoutMs = 0;
   try {
     const v = await getPermissionTimeoutMs();
@@ -105,9 +102,6 @@ async function _dialogBody(
   options?: RequestPermissionOptions,
   timeoutMs: number = 0,
 ): Promise<PermissionPromptDecision> {
-  // External prompter override — see src/external-prompter.ts.
-  // Falls back to the local TUI on undefined or thrown error so the
-  // companion extension can degrade gracefully (e.g. Telegram offline).
   const external = getExternalPrompter();
   if (external) {
     try {
@@ -126,14 +120,10 @@ async function _dialogBody(
     DENY_WITH_REASON_OPTION,
   ] as const;
 
-  // Pi's ui.select with a `timeout` option renders a live countdown and
-  // auto-dismisses on expiry — `selected` comes back undefined when that
-  // happens, which the default-case at the bottom treats as denied.
   const selectOpts: PermissionDialogOptions = timeoutMs > 0 ? { timeout: timeoutMs } : {};
   const selected = await ui.select(`${title}\n${message}`,
     [...decisionOptions], selectOpts);
   if (selected === undefined) {
-    // Timed out — auto-deny with reason.
     return createDeniedPermissionDecision(
       timeoutMs > 0 ? `Auto-denied after ${Math.round(timeoutMs / 1000)}s timeout` : undefined,
     );
